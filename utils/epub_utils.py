@@ -1,4 +1,5 @@
 # utils/epub_utils.py
+from dataclasses import dataclass
 import os
 import zipfile
 import xml.etree.ElementTree as ET
@@ -58,15 +59,75 @@ def find_opf_path(extract_dir: str) -> str:
     raise ValueError("OPF not found in container.xml")
 
 
-def read_epub_credit_fields(epub_root: str) -> tuple[str | None, str | None]:
+def normalize_isbn(value: str) -> str | None:
+    value = re.sub(r"^(?:urn:)?isbn\s*:?\s*", "", value.strip(), flags=re.I)
+    value = re.sub(r"[-\s]", "", value.upper())
+    if re.fullmatch(r"[0-9]{9}[0-9X]", value):
+        digits = [10 if digit == "X" else int(digit) for digit in value]
+        if sum((10 - index) * digit for index, digit in enumerate(digits)) % 11:
+            return None
+        value = "978" + value[:9]
+        check = -sum(int(digit) * (1 if index % 2 == 0 else 3) for index, digit in enumerate(value))
+        value += str(check % 10)
+    if not re.fullmatch(r"97[89][0-9]{10}", value):
+        return None
+    if sum(int(digit) * (1 if index % 2 == 0 else 3) for index, digit in enumerate(value)) % 10:
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class EpubComicInfoFields:
+    writer: str | None = None
+    publisher: str | None = None
+    language: str | None = None
+    isbn: str | None = None
+
+
+def read_epub_comicinfo_fields(epub_root: str) -> EpubComicInfoFields:
     metadata = ET.parse(find_opf_path(epub_root)).getroot().find("{*}metadata")
     if metadata is None:
-        return None, None
+        return EpubComicInfoFields()
     dc = "{http://purl.org/dc/elements/1.1/}"
     creators = [e.text.strip() for e in metadata.findall(f"{dc}creator") if e.text and e.text.strip()]
     publisher = (metadata.findtext(f"{dc}publisher") or "").strip()
-    # Kmoe uses its own name in this field for its packaged EPUBs.
-    return ", ".join(dict.fromkeys(creators)) or None, publisher if publisher.casefold() != "kmoe" else None
+    language = (metadata.findtext(f"{dc}language") or "").strip().replace("_", "-")
+    isbns = {
+        isbn for element in metadata.findall(f"{dc}identifier")
+        if element.text and (isbn := normalize_isbn(element.text))
+    }
+    return EpubComicInfoFields(
+        writer=", ".join(dict.fromkeys(creators)) or None,
+        # Kmoe uses its own name in this field for its packaged EPUBs.
+        publisher=(publisher or None) if publisher.casefold() != "kmoe" else None,
+        language=language or None,
+        isbn=next(iter(isbns)) if len(isbns) == 1 else None,
+    )
+
+
+def read_epub_catalog_fields(epub_path: str) -> tuple[list[str], list[str]]:
+    """Read creators and identifiers from the package document without extracting pages."""
+    with zipfile.ZipFile(epub_path) as archive:
+        try:
+            container = ET.fromstring(archive.read("META-INF/container.xml"))
+        except KeyError:
+            opf_path = "vol.opf"
+        else:
+            opf_path = next(
+                (entry.get("full-path") for entry in container.iterfind(".//{*}rootfile")
+                 if entry.get("full-path")),
+                None,
+            )
+            if not opf_path:
+                return [], []
+        metadata = ET.fromstring(archive.read(unquote(opf_path))).find("{*}metadata")
+    if metadata is None:
+        return [], []
+    dc = "{http://purl.org/dc/elements/1.1/}"
+    return (
+        [element.text.strip() for element in metadata.findall(f"{dc}creator") if element.text],
+        [element.text.strip() for element in metadata.findall(f"{dc}identifier") if element.text],
+    )
 
 
 def parse_opf(opf_path: str, epub_root: str):

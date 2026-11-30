@@ -96,7 +96,7 @@ class EpubConversionTests(unittest.TestCase):
         epub_to_cbz_fixed(self.epub)
 
         with zipfile.ZipFile(self.cbz) as archive:
-            self.assertEqual(archive.namelist(), ["0001.png"])
+            self.assertEqual(archive.namelist(), ["0001.png", "ComicInfo.xml"])
 
     def test_series_title_override_matches_output_name_and_comicinfo(self):
         self.write_epub(["page.png"], {"page.png": self.png("red")})
@@ -111,6 +111,7 @@ class EpubConversionTests(unittest.TestCase):
             info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
         self.assertEqual((info.series, info.series_sort, info.localized_series), ("舊版系列",) * 3)
         self.assertEqual(info.number, "1")
+        self.assertIsNone(info.volume)
         self.assertFalse(self.cbz.exists())
 
     def test_cli_merges_upper_and_lower_with_unique_pages_and_combined_tags(self):
@@ -149,7 +150,7 @@ class EpubConversionTests(unittest.TestCase):
                 [pages[name] for name in order],
             )
             info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
-            self.assertEqual((info.number, info.page_count, info.count), ("1", 5, 1))
+            self.assertEqual((info.number, info.page_count, info.count), ("1", 5, None))
             self.assertIsNone(archive.testzip())
         self.assertEqual(list(self.series_dir.glob("*.cbz")), [self.cbz])
 
@@ -166,14 +167,17 @@ class EpubConversionTests(unittest.TestCase):
             self.assertEqual(archive.read("0001.png"), self.png("red"))
             self.assertEqual(archive.read("0002.png"), self.png("blue"))
             info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
-            self.assertEqual((info.series, info.number, info.page_count, info.count), ("Example", "1", 2, 2))
+            self.assertEqual((info.series, info.number, info.page_count, info.count), ("Example", "1", 2, None))
         with zipfile.ZipFile(self.series_dir / "Example - 第002卷（上）.cbz") as archive:
             self.assertEqual(archive.read("0001.png"), self.png("green"))
 
     def test_no_wiki_uses_epub_creator_and_explicit_publisher(self):
         self.write_epub(
             ["page.png"], {"page.png": self.png("red")},
-            credits={"creator": "水木茂", "publisher": "Kmoe"},
+            credits={
+                "creator": "水木茂", "publisher": "Kmoe", "language": "zh_TW",
+                "identifier": "urn:isbn:978-626-455-452-7",
+            },
         )
         with patch("main.load_wiki_metadata_for_main") as lookup:
             for publisher_args, expected in (([], None), (["--publisher", "遠足文化"], "遠足文化")):
@@ -184,6 +188,9 @@ class EpubConversionTests(unittest.TestCase):
                     with zipfile.ZipFile(self.cbz) as archive:
                         info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
                     self.assertEqual((info.writer, info.publisher, info.number), (["水木茂"], expected, "1"))
+                    self.assertEqual(info.gtin, "9786264554527")
+                    self.assertEqual(info.language_iso, "zh-TW")
+                    self.assertIsNone(info.age_rating)
             lookup.assert_not_called()
 
     def test_legacy_opf_filters_duplicate_cover_ad_document_and_end_card_reference(self):
@@ -205,7 +212,7 @@ class EpubConversionTests(unittest.TestCase):
         epub_to_cbz_fixed(self.epub)
 
         with zipfile.ZipFile(self.cbz) as archive:
-            self.assertEqual(archive.namelist(), ["0001.png"])
+            self.assertEqual(archive.namelist(), ["0001.png", "ComicInfo.xml"])
             self.assertEqual(archive.read("0001.png"), cover)
 
     def test_zero_pages_never_create_or_replace_an_archive(self):

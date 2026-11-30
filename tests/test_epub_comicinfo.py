@@ -328,73 +328,54 @@ class InteractiveWikiSelectionTests(unittest.TestCase):
 
         self.assertEqual(result.pageid, 2)
 
-    def test_selected_search_result_bypasses_automatic_title_guessing(self):
-        manga_page = WikiPageData(
-            requested_title="三國志 (橫山光輝漫畫)",
-            title="三國志 (橫山光輝漫畫)",
-            pageid=1,
-            wikitext="wiki manga source",
-            page_url="https://zh.wikipedia.org/wiki/manga",
-        )
-        novel_page = WikiPageData(
-            requested_title="三國演義",
-            title="三國演義",
-            pageid=2,
-            wikitext="wiki novel source",
-            page_url="https://zh.wikipedia.org/wiki/novel",
-        )
-        client = _CandidateWikiClient([manga_page, novel_page])
-        parsed = WikiSeriesMetadata(
-            page_title="三國演義",
-            pageid=2,
-            page_url=novel_page.page_url,
-            wikibase_item=None,
-            summary=None,
-            main_manga=WikiMangaInfo(title="三國演義"),
-        )
-        selections = []
-
-        def select(query, candidates):
-            selections.append((query, [item.title for item in candidates]))
-            return "三國演義"
-
-        with tempfile.TemporaryDirectory() as temp_dir, patch(
-            "metadata.epub_comicinfo.build_series_metadata_from_page_data",
-            return_value=parsed,
-        ) as build:
-            series_dir = Path(temp_dir) / "三国志"
-            series_dir.mkdir()
-            result = load_exact_wiki_series_for_dir(
-                series_dir,
-                client=client,
-                use_cache=False,
-                candidate_selector=select,
-            )
-
-        self.assertIs(result, parsed)
-        self.assertEqual(
-            selections,
-            [("三国志", ["三國志 (橫山光輝漫畫)", "三國演義"])],
-        )
-        build.assert_called_once_with(novel_page, query="三国志")
-
-    def test_manga_search_results_are_merged_first_and_deduplicated(self):
+    def test_only_the_verified_manga_is_offered_when_title_match_is_uncertain(self):
+        titles = ("三國志 (橫山光輝漫畫)", "三國演義", "三國 (電視劇)")
         pages = [
             WikiPageData(
                 requested_title=title,
                 title=title,
                 pageid=index,
-                wikitext="wiki source",
+                wikitext=(
+                    "{{Infobox animanga/Manga|標題=橫山光輝三國志|作者=橫山光輝}}"
+                    if index == 1 else "{{Infobox book|genre=小說}}"
+                ),
             )
-            for index, title in enumerate(
-                ["三國志 (漫畫)", "三國演義", "三國 (電視劇)"],
-                start=1,
+            for index, title in enumerate(titles, start=1)
+        ]
+        selections = []
+
+        def select(query, candidates):
+            selections.append((query, [item.title for item in candidates]))
+            return candidates[0].title
+
+        result = load_exact_wiki_series_for_dir(
+            Path("三国志"),
+            client=_CandidateWikiClient(pages),
+            use_cache=False,
+            candidate_selector=select,
+        )
+
+        self.assertEqual(selections, [("三国志", [titles[0]])])
+        self.assertEqual(result.main_manga.author, ["橫山光輝"])
+
+    def test_manga_search_results_are_filtered_and_deduplicated(self):
+        titles = ["三國志 (漫畫甲)", "三國演義", "三國志 (漫畫乙)", "三國 (電視劇)"]
+        pages = [
+            WikiPageData(
+                requested_title=title,
+                title=title,
+                pageid=index,
+                wikitext=(
+                    "{{Infobox animanga/Manga|標題=漫畫作品}}"
+                    if "漫畫" in title else "描述中提到漫畫改編"
+                ),
             )
+            for index, title in enumerate(titles, start=1)
         ]
         client = _InteractiveSearchWikiClient(
             pages,
-            manga_titles=["三國志 (漫畫)", "三國演義"],
-            general_titles=["三國演義", "三國 (電視劇)"],
+            manga_titles=titles[:3],
+            general_titles=titles[1:],
         )
         selected_candidates = []
 
@@ -402,22 +383,51 @@ class InteractiveWikiSelectionTests(unittest.TestCase):
             selected_candidates.extend(item.title for item in candidates)
             return None
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            series_dir = Path(temp_dir) / "三国志"
-            series_dir.mkdir()
-            result = load_exact_wiki_series_for_dir(
-                series_dir,
-                client=client,
-                use_cache=False,
-                candidate_selector=select,
-            )
+        result = load_exact_wiki_series_for_dir(
+            Path("三国志"),
+            client=client,
+            use_cache=False,
+            candidate_selector=select,
+        )
 
         self.assertIsNone(result)
         self.assertEqual(client.search_calls, [("三国志 漫画", 5), ("三国志", 10)])
-        self.assertEqual(
-            selected_candidates,
-            ["三國志 (漫畫)", "三國演義", "三國 (電視劇)"],
+        self.assertEqual(selected_candidates, [titles[0], titles[2]])
+
+    def test_non_manga_exact_page_is_not_used_as_a_fallback(self):
+        title = "測試作品"
+        page = WikiPageData(
+            requested_title=title,
+            title=title,
+            pageid=1,
+            wikitext="{{Infobox book|genre=小說}}",
         )
+        result = load_exact_wiki_series_for_dir(
+            Path(title),
+            client=_CandidateWikiClient([page]),
+            use_cache=False,
+            candidate_selector=lambda *_: self.fail("Unexpected Wiki candidate prompt"),
+        )
+        self.assertIsNone(result)
+
+    def test_white_tower_uses_the_taiwanese_manga_edition(self):
+        series = load_exact_wiki_series_for_dir(
+            Path("白色巨塔"),
+            client=_CandidateWikiClient([]),
+            use_cache=False,
+            candidate_selector=lambda *_: self.fail("Unexpected Wiki candidate prompt"),
+        )
+        xml = build_comicinfo_xml_for_epub(
+            epub_path="白色巨塔/卷01.epub",
+            output_cbz_name="白色巨塔 - 第001卷.cbz",
+            page_count=100,
+            wiki_series=series,
+        )
+        comicinfo = ComicInfo.from_xml_bytes(xml)
+        self.assertEqual(comicinfo.publisher, "尖端出版")
+        self.assertEqual(comicinfo.count, 5)
+        self.assertEqual(comicinfo.writer, ["山崎豐子"])
+        self.assertEqual(comicinfo.penciller, ["安藤慈朗"])
 
 
 class SpecialComicInfoTests(unittest.TestCase):
@@ -439,7 +449,9 @@ class SpecialComicInfoTests(unittest.TestCase):
                     wiki_series=self._wiki(),
                 )
 
-                self.assertEqual(ComicInfo.from_xml_bytes(xml).number, number)
+                comicinfo = ComicInfo.from_xml_bytes(xml)
+                self.assertIsNone(comicinfo.volume)
+                self.assertEqual(comicinfo.number, number)
 
     def test_unnumbered_bonus_books_are_written_as_specials(self):
         for title in ("官方角色設定集", "秘笈", "畫冊", "20周年紀念短篇"):
@@ -530,6 +542,7 @@ class RegionalEditionComicInfoTests(unittest.TestCase):
         self.assertEqual(comicinfo.series, "烏龍派出所（台版）")
         self.assertEqual(comicinfo.localized_series, "烏龍派出所（台版）")
         self.assertEqual(comicinfo.number, "1")
+        self.assertIsNone(comicinfo.volume)
 
 
 class DistinctWikiSeriesTests(unittest.TestCase):
@@ -642,7 +655,10 @@ class DistinctWikiSeriesTests(unittest.TestCase):
                     comicinfo = ComicInfo.from_xml_bytes(xml)
                     self.assertEqual(comicinfo.series, series_name)
                     self.assertEqual(comicinfo.series_sort, series_name)
-                    self.assertEqual(comicinfo.count, expected_count)
+                    expected_finished_count = (
+                        None if series_name in {"刃牙外傳 疵面", "刃牙外傳 拳刃"} else expected_count
+                    )
+                    self.assertEqual(comicinfo.count, expected_finished_count)
 
     def test_shared_article_can_be_found_when_wiki_search_is_unavailable(self):
         page = WikiPageData(

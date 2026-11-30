@@ -20,12 +20,20 @@ from images.filter import (
 from images.splitter import prepare_epub_page
 from metadata.epub_comicinfo import (
     build_comicinfo_xml_for_epub,
+    infer_volume_number,
     load_exact_wiki_series_for_dir,
     load_wiki_series_for_url,
 )
+from metadata.publisher_catalog import load_taiwan_catalog_metadata
 from metadata.wiki_models import WikiSearchItem
 from parser.html_parser import extract_image_references, is_image_file
-from utils.epub_utils import extract_epub, get_html_files_by_spine, fallback_all_images, read_epub_credit_fields
+from utils.epub_utils import (
+    EpubComicInfoFields,
+    extract_epub,
+    fallback_all_images,
+    get_html_files_by_spine,
+    read_epub_comicinfo_fields,
+)
 from utils.metadata_utils import build_output_cbz_name, group_epub_volumes, split_volume_part
 
 
@@ -102,7 +110,7 @@ def volume_output_name(epubs: tuple[str, ...], series_title: str | None = None) 
     return output_name
 
 
-def prepare_epub_pages(epub_path: str, work_dir: str) -> tuple[list[str], str | None, str | None]:
+def prepare_epub_pages(epub_path: str, work_dir: str) -> tuple[list[str], EpubComicInfoFields]:
     epub_root = os.path.join(work_dir, "epub")
     rotated_dir = os.path.join(work_dir, "rotated")
     os.makedirs(epub_root)
@@ -126,8 +134,7 @@ def prepare_epub_pages(epub_path: str, work_dir: str) -> tuple[list[str], str | 
     images = filter_opening_pages(opening_images) + images
     if not images:
         raise ValueError(f"EPUB has no image pages: {epub_path}")
-    writer, publisher = read_epub_credit_fields(epub_root)
-    return images, writer, publisher
+    return images, read_epub_comicinfo_fields(epub_root)
 
 
 def page_digest(path: str) -> bytes:
@@ -162,24 +169,25 @@ def convert_epub_volume(epubs: tuple[str, ...], wiki_series_metadata=None, *, se
         series_title = series_title.strip()
     output_cbz = os.path.join(os.path.dirname(epub_path), output_name)
     with tempfile.TemporaryDirectory(prefix="epub2cbz_") as temp_dir:
-        final_images, writer, epub_publisher = prepare_epub_pages(epub_path, os.path.join(temp_dir, "first"))
+        final_images, metadata = prepare_epub_pages(epub_path, os.path.join(temp_dir, "first"))
+        lower_metadata = EpubComicInfoFields()
         if len(epubs) == 2:
-            lower, lower_writer, lower_publisher = prepare_epub_pages(epubs[1], os.path.join(temp_dir, "second"))
-            writer = writer or lower_writer
-            epub_publisher = epub_publisher or lower_publisher
+            lower, lower_metadata = prepare_epub_pages(epubs[1], os.path.join(temp_dir, "second"))
             original_count = len(final_images) + len(lower)
             final_images = merge_split_volume_pages(final_images, lower)
             print(f"  - Removed {original_count - len(final_images)} duplicate pages", flush=True)
 
+        isbns = {isbn for isbn in (metadata.isbn, lower_metadata.isbn) if isbn}
         comicinfo_xml = build_comicinfo_xml_for_epub(
             epub_path=epub_path,
             output_cbz_name=output_name,
             page_count=len(final_images),
             wiki_series=wiki_series_metadata,
             series_title=series_title,
-            keep_local_index=len(epubs) == 2,
-            epub_writer=writer,
-            epub_publisher=epub_publisher,
+            epub_writer=metadata.writer or lower_metadata.writer,
+            epub_publisher=metadata.publisher or lower_metadata.publisher,
+            epub_language=metadata.language or lower_metadata.language,
+            epub_isbn=next(iter(isbns)) if len(isbns) == 1 else None,
             publisher_override=publisher,
         )
 
@@ -203,7 +211,7 @@ def parse_args():
     parser.add_argument("--series-title", help="Use this series name for the CBZ filename and ComicInfo.")
     parser.add_argument("--publisher", help="Use this publisher in ComicInfo.")
     wiki_options = parser.add_mutually_exclusive_group()
-    wiki_options.add_argument("--no-wiki", action="store_true", help="Use local metadata without querying Wiki.")
+    wiki_options.add_argument("--no-wiki", action="store_true", help="Use local metadata without online lookups.")
     wiki_options.add_argument(
         "--wiki-url",
         help="Explicit zh.wikipedia page URL to use as metadata source when the directory name is not the Wiki title.",
@@ -217,7 +225,7 @@ def choose_wiki_candidate(
     *,
     input_func: Callable[[str], str] = input,
 ) -> Optional[str]:
-    print(f"\n找到多个 Wiki 候选，请选择“{query}”对应的条目：")
+    print(f"\n请选择“{query}”对应的 Wiki 漫画条目：")
     for index, candidate in enumerate(candidates, start=1):
         snippet = _plain_wiki_snippet(candidate.snippet)
         suffix = f" — {snippet}" if snippet else ""
@@ -295,8 +303,19 @@ def main():
     counts = Counter(name.casefold() for name in output_names)
     wiki_series_metadata = None
     if not args.no_wiki:
-        print(f"Looking up Wiki metadata for {os.path.basename(base_dir)}...", flush=True)
-        wiki_series_metadata = load_wiki_metadata_for_main(base_dir, args.wiki_url)
+        series_name = os.path.basename(base_dir)
+        if not args.wiki_url:
+            for volume, output_name in zip(volumes, output_names):
+                number = infer_volume_number(output_name)
+                if isinstance(number, int) and counts[output_name.casefold()] == 1:
+                    wiki_series_metadata = load_taiwan_catalog_metadata(series_name, volume[0], number)
+                    break
+        if wiki_series_metadata is not None:
+            manga = wiki_series_metadata.main_manga
+            print(f"  - ComicInfo 出版目录：{wiki_series_metadata.page_url} · {manga.taiwan_publishers[0]}", flush=True)
+        else:
+            print(f"Looking up Wiki metadata for {series_name}...", flush=True)
+            wiki_series_metadata = load_wiki_metadata_for_main(base_dir, args.wiki_url)
 
     failures = False
     for volume, output_name in zip(volumes, output_names):

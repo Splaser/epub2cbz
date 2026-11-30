@@ -12,7 +12,6 @@ from utils.metadata_utils import (
     clean_series_title,
     extract_special_label,
     extract_volume_number,
-    group_epub_volumes,
     strip_regional_edition_suffix,
     strip_series_prefix,
 )
@@ -22,7 +21,7 @@ from .wiki_client import WikiClient
 from .wiki_models import WikiMangaInfo, WikiPageData, WikiSearchItem, WikiSeriesMetadata
 from .wiki_scraper import build_series_metadata_from_page_data
 from .wiki_to_comicinfo import wiki_series_to_comicinfo
-from .wiki_wikitext import _match_key, parse_wikitext
+from .wiki_wikitext import _match_key, clean_wiki_text, parse_wikitext
 
 
 SERIES_METADATA_CACHE_NAME = "series.meta.json"
@@ -36,6 +35,28 @@ WIKI_TITLE_OVERRIDES = {
 }
 
 WikiCandidateSelector = Callable[[str, list[WikiSearchItem]], Optional[str]]
+
+
+# The zh.wikipedia disambiguation page links to a manga article that is missing.
+def _publisher_metadata(series_name: str) -> Optional[WikiSeriesMetadata]:
+    if _title_key(series_name) not in {"白色巨塔", "白色巨塔 漫畫版", "白色巨塔 漫画版"}:
+        return None
+    return WikiSeriesMetadata(
+        page_title="白色巨塔 漫畫版",
+        pageid=0,
+        page_url="https://event.spp.com.tw/event/publish.aspx",
+        wikibase_item=None,
+        summary=None,
+        main_manga=WikiMangaInfo(
+            title="白色巨塔",
+            original_title="白い巨塔",
+            author=["山崎豐子"],
+            penciller=["安藤慈朗"],
+            taiwan_publishers=["尖端出版"],
+            volume_count=5,
+        ),
+    )
+
 
 def load_exact_wiki_series_for_dir(
     series_dir: str | Path,
@@ -57,6 +78,15 @@ def load_exact_wiki_series_for_dir(
     series_name = path.name.strip()
     if not series_name:
         return None
+
+    publisher_metadata = _publisher_metadata(series_name)
+    if publisher_metadata is not None:
+        manga = publisher_metadata.main_manga
+        print(
+            f"  - ComicInfo 出版社资料：{publisher_metadata.page_title}，"
+            f"{manga.taiwan_publishers[0]}，全 {manga.volume_count} 卷"
+        )
+        return publisher_metadata
 
     lookup_title = strip_regional_edition_suffix(series_name)
     lookup_title = WIKI_TITLE_OVERRIDES.get(_title_key(lookup_title), lookup_title)
@@ -106,26 +136,30 @@ def _find_wiki_page_with_manga(
 ) -> Optional[WikiPageData]:
     """Prefer an exact manga block, even when several works share one Wiki page."""
     pages_by_title = {}
+    manga_candidates = []
     exact_results = []
     best_page = None
     best_strength = 0
+    interactive = candidate_selector is not None
     try:
         direct_page = client.page_data(query)
     except Exception:
         direct_page = None
     else:
-        strength = _page_manga_match_strength(direct_page, query)
+        strength = _page_manga_match_strength(direct_page, query, require_manga=interactive)
         if strength == 3:
             return direct_page
         if strength:
             best_page = direct_page
             best_strength = strength
+            if interactive:
+                manga_candidates.append(WikiSearchItem(title=direct_page.title, pageid=direct_page.pageid))
         pages_by_title[_title_key(direct_page.title)] = direct_page
 
     results = _search_wiki_candidates(
         client,
         query,
-        include_manga_search=candidate_selector is not None,
+        include_manga_search=interactive,
     )
 
     for result in results:
@@ -143,7 +177,11 @@ def _find_wiki_page_with_manga(
         if already_loaded:
             continue
 
-        strength = _page_manga_match_strength(page, query)
+        strength = _page_manga_match_strength(page, query, require_manga=interactive)
+        if strength is None:
+            continue
+        if interactive:
+            manga_candidates.append(result)
         if strength == 3:
             if candidate_selector is None:
                 print(f"  - Wiki ComicInfo search match: '{query}' -> '{page.title}'")
@@ -172,22 +210,16 @@ def _find_wiki_page_with_manga(
                 print(f"  - Wiki ComicInfo parent-page match: '{query}' -> '{page.title}'")
                 return page
 
-    candidates = exact_results or results
-    if candidate_selector is not None and len(candidates) > 1:
+    candidates = exact_results or manga_candidates
+    if candidate_selector is not None and candidates and (len(candidates) > 1 or best_page is None):
         selected_title = candidate_selector(query, candidates)
         if not selected_title:
             print(f"  - skip Wiki ComicInfo: no candidate selected for '{query}'")
             return None
-        try:
-            selected_page = pages_by_title.get(_title_key(selected_title))
-            if selected_page is None:
-                selected_page = client.page_data(selected_title)
-        except Exception as exc:
-            print(
-                "  - skip Wiki ComicInfo selected page: "
-                f"'{selected_title}' failed ({exc})"
-            )
+        selected_key = _title_key(selected_title)
+        if all(_title_key(item.title) != selected_key for item in candidates):
             return None
+        selected_page = pages_by_title[selected_key]
         print(f"  - Wiki ComicInfo selected: '{query}' -> '{selected_page.title}'")
         return selected_page
 
@@ -251,12 +283,17 @@ def _parent_page_title_candidates(query: str) -> list[str]:
     return candidates[:4]
 
 
-def _page_manga_match_strength(page: WikiPageData, query: str) -> int:
-    """3: exact manga title, 2: related single manga, 1: related page only."""
+def _page_manga_match_strength(
+    page: WikiPageData,
+    query: str,
+    *,
+    require_manga: bool = False,
+) -> Optional[int]:
+    """3: exact manga title, 2: related single manga, 1: related page, None: excluded."""
     try:
         parsed = parse_wikitext(page.wikitext, query=query, page_title=page.title)
     except Exception:
-        return 0
+        return None if require_manga else 0
 
     if parsed.main_manga is not None:
         manga = parsed.main_manga
@@ -271,6 +308,8 @@ def _page_manga_match_strength(page: WikiPageData, query: str) -> int:
             return 2
         return 0
 
+    if require_manga:
+        return None
     return 1 if _titles_related(query, page.title) else 0
 
 
@@ -432,14 +471,12 @@ def build_comicinfo_xml_for_epub(
     page_count: int,
     wiki_series: Optional[WikiSeriesMetadata] = None,
     series_title: Optional[str] = None,
-    keep_local_index: bool = False,
     epub_writer: Optional[str] = None,
     epub_publisher: Optional[str] = None,
+    epub_language: Optional[str] = None,
+    epub_isbn: Optional[str] = None,
     publisher_override: Optional[str] = None,
 ) -> Optional[bytes]:
-    if wiki_series is None and not (keep_local_index or epub_writer or epub_publisher or publisher_override):
-        return None
-
     epub = Path(epub_path)
     folder_name = epub.parent.name
     series_name = series_title or folder_name
@@ -454,32 +491,35 @@ def build_comicinfo_xml_for_epub(
         print(f"  - skip ComicInfo: cannot infer volume number from {epub.name}")
         return None
 
+    title = cleaned_title if is_special else f"第 {volume_number} 卷"
     if wiki_series is None:
         comicinfo = ComicInfo(
+            title=title,
             series=series_name,
             series_sort=series_name,
             localized_series=series_name,
-            number=str(volume_number) if volume_number is not None else None,
             page_count=page_count,
         )
     else:
         comicinfo = wiki_series_to_comicinfo(
             wiki_series,
             volume_number or 0,
-            title=cleaned_title if is_special else None,
+            title=title,
             series_title=series_name,
             # Kavita prefers SeriesSort over Series for the displayed series name.
             series_sort=series_name,
-            write_number=volume_number is not None,
+            write_number=False,
+            age_rating=None,
             page_count=page_count,
         )
+        comicinfo.count = _confirmed_volume_count(wiki_series.main_manga)
+    comicinfo.number = str(volume_number) if volume_number is not None else None
     comicinfo.writer = comicinfo.writer or epub_writer
     comicinfo.publisher = publisher_override or comicinfo.publisher or epub_publisher
+    comicinfo.language_iso = epub_language or comicinfo.language_iso
+    comicinfo.gtin = epub_isbn
     if is_special:
         comicinfo.format = "Special"
-
-    if comicinfo.count is None:
-        comicinfo.count = count_epubs_in_dir(epub.parent)
 
     return comicinfo.to_xml_bytes()
 
@@ -490,9 +530,22 @@ def infer_volume_number(filename: str) -> Optional[int | str]:
     return extract_volume_number(title)
 
 
-def count_epubs_in_dir(path: Path) -> Optional[int]:
-    epubs = [str(p) for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".epub"]
-    return len(group_epub_volumes(epubs)) or None
+def _confirmed_volume_count(manga: WikiMangaInfo) -> Optional[int]:
+    count = manga.volume_count
+    if count is None or count <= 0:
+        return None
+    if not manga.raw_fields:
+        # Catalogue results only provide a count when a final volume was verified.
+        return count
+
+    volume_text = clean_wiki_text(next(
+        (manga.raw_fields[key] for key in ("冊數", "册数", "冊数") if manga.raw_fields.get(key)),
+        None,
+    )) or ""
+    volume_text = volume_text.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    if re.search(rf"全\s*{count}\s*[卷冊册]|(?<!\d){count}\s*[卷冊册]\s*[（(]?\s*完", volume_text):
+        return count
+    return None
 
 
 def _title_key(value: str) -> str:
