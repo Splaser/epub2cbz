@@ -1,7 +1,15 @@
 import unittest
 from unittest.mock import patch
 
-from metadata.publisher_catalog import _Credits, _Volume, _lookup, load_taiwan_catalog_metadata
+from metadata.publisher_catalog import (
+    _Credits,
+    _Volume,
+    _cite_page_count,
+    _lookup,
+    edition_series_title,
+    load_taiwan_catalog_metadata,
+    load_taiwan_catalog_metadata_for_pages,
+)
 
 
 class PublisherCatalogTests(unittest.TestCase):
@@ -43,3 +51,43 @@ class PublisherCatalogTests(unittest.TestCase):
 
         self.assertIsNone(result)
         search.assert_not_called()
+
+    def test_pages_distinguish_a_named_edition_of_the_same_work(self):
+        deluxe = _Volume("噬謊者【典藏版】", 1, False, "9786264031943", "https://example.test/deluxe")
+        regular = _Volume("噬謊者", 1, False, "", "https://example.test/regular")
+        editions = {
+            deluxe.url: _Credits("尖端出版", ("迫稔雄",), (), page_count=192),
+            regular.url: _Credits("青文出版社", ("迫稔雄",), (), page_count=206),
+        }
+        with (
+            patch("metadata.publisher_catalog._search", return_value=[deluxe, regular]) as search,
+            patch("metadata.publisher_catalog._product_credits", side_effect=editions.get),
+            patch("metadata.publisher_catalog._cite_page_count", return_value=392),
+        ):
+            result = load_taiwan_catalog_metadata_for_pages("噬謊者", 1, 397)
+            self.assertEqual(result.main_manga.taiwan_publishers, ["尖端出版"])
+            self.assertEqual(edition_series_title("噬謊者", result), "噬謊者（典藏版）")
+            search.assert_called_once_with("噬謊者")
+            self.assertEqual(edition_series_title("噬謊者 (典藏版)", result), "噬謊者 (典藏版)")
+            self.assertIsNone(load_taiwan_catalog_metadata_for_pages("噬謊者（尖端典藏版）", 1, 200))
+
+    def test_overlapping_page_ranges_do_not_choose_an_edition(self):
+        deluxe = _Volume("噬謊者【典藏版】", 1, False, "9786264031943", "https://example.test/deluxe")
+        other = _Volume("噬謊者 (完全版)", 1, False, "", "https://example.test/other")
+        editions = {
+            deluxe.url: _Credits("尖端出版", ("迫稔雄",), ()),
+            other.url: _Credits("青文出版社", ("迫稔雄",), (), page_count=410),
+        }
+        with (
+            patch("metadata.publisher_catalog._search", return_value=[deluxe, other]),
+            patch("metadata.publisher_catalog._product_credits", side_effect=editions.get),
+            patch("metadata.publisher_catalog._cite_page_count", return_value=392),
+        ):
+            self.assertIsNone(load_taiwan_catalog_metadata_for_pages("噬謊者", 1, 400))
+
+    def test_cite_counts_pages_only_for_the_requested_isbn(self):
+        search = b'<a href="/book?id=1">First</a><a href="/book?id=2">Second</a>'
+        wrong = b'<script type="application/ld+json">{"@type":"Book","isbn":"9786264034609","numberOfPages":378}</script>'
+        correct = b'<script type="application/ld+json">{"@type":"Book","isbn":"9786264031943","numberOfPages":392}</script>'
+        with patch("metadata.publisher_catalog._fetch", side_effect=[search, wrong, correct]):
+            self.assertEqual(_cite_page_count("9786264031943"), 392)

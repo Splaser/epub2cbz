@@ -9,7 +9,9 @@ from metadata.epub_comicinfo import (
     build_comicinfo_xml_for_epub,
     load_cached_wiki_series,
     load_exact_wiki_series_for_dir,
+    load_wiki_series_for_url,
 )
+from metadata.wiki_client import WikiClient
 from metadata.wiki_models import WikiMangaInfo, WikiPageData, WikiSearchItem, WikiSeriesMetadata
 from metadata.wiki_scraper import build_series_metadata_from_wikitext
 from utils.metadata_utils import build_output_cbz_name
@@ -428,6 +430,39 @@ class InteractiveWikiSelectionTests(unittest.TestCase):
         self.assertEqual(comicinfo.count, 5)
         self.assertEqual(comicinfo.writer, ["山崎豐子"])
         self.assertEqual(comicinfo.penciller, ["安藤慈朗"])
+
+    def test_tokyo_eighties_uses_verified_metadata_for_local_title(self):
+        wiki = load_exact_wiki_series_for_dir(
+            Path("東京８０年代"), client=_CandidateWikiClient([]), use_cache=False,
+        )
+        xml = build_comicinfo_xml_for_epub(
+            epub_path="東京８０年代/卷01.epub",
+            output_cbz_name="東京８０年代 - 第001卷.cbz",
+            page_count=208,
+            wiki_series=wiki,
+        )
+        comicinfo = ComicInfo.from_xml_bytes(xml)
+        self.assertEqual(comicinfo.series, "東京８０年代")
+        self.assertEqual(comicinfo.publisher, "東立出版社")
+        self.assertEqual(comicinfo.count, 11)
+        self.assertEqual(comicinfo.genre, ["Romance"])
+        self.assertIn("大學校園", comicinfo.tags)
+
+    def test_japanese_wiki_url_uses_its_own_host_and_verified_article_identity(self):
+        title = "東京エイティーズ"
+        page = WikiPageData(
+            requested_title=title, title=title, pageid=389469,
+            wikitext="『東京エイティーズ』は漫画。", wikibase_item="Q11524077",
+        )
+        with patch.object(WikiClient, "page_data", autospec=True, return_value=page) as fetch:
+            wiki = load_wiki_series_for_url(
+                "東京80年代", f"https://ja.m.wikipedia.org/wiki/{title}", use_cache=False,
+            )
+            client, requested = fetch.call_args.args
+            self.assertEqual(client.api_url, "https://ja.wikipedia.org/w/api.php")
+            self.assertEqual(requested, title)
+        self.assertEqual(wiki.main_manga.author, ["安童夕馬"])
+        self.assertEqual(wiki.wikibase_item, "Q11524077")
 
 
 class SpecialComicInfoTests(unittest.TestCase):

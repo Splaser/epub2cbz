@@ -24,7 +24,7 @@ from metadata.epub_comicinfo import (
     load_exact_wiki_series_for_dir,
     load_wiki_series_for_url,
 )
-from metadata.publisher_catalog import load_taiwan_catalog_metadata
+from metadata.publisher_catalog import edition_series_title, load_taiwan_catalog_metadata, merge_catalog_edition
 from metadata.wiki_models import WikiSearchItem
 from parser.html_parser import extract_image_references, is_image_file
 from utils.epub_utils import (
@@ -34,7 +34,9 @@ from utils.epub_utils import (
     get_html_files_by_spine,
     read_epub_comicinfo_fields,
 )
-from utils.metadata_utils import build_output_cbz_name, group_epub_volumes, split_volume_part
+from utils.metadata_utils import (
+    build_output_cbz_name, extract_special_label, group_epub_volumes, split_volume_part, strip_series_prefix,
+)
 
 
 _EPUB_AD_STEMS = {"createby", "createinfo", "endinfo", "theendinfo", "ad", "ads", "adv", "advertisement"}
@@ -214,7 +216,7 @@ def parse_args():
     wiki_options.add_argument("--no-wiki", action="store_true", help="Use local metadata without online lookups.")
     wiki_options.add_argument(
         "--wiki-url",
-        help="Explicit zh.wikipedia page URL to use as metadata source when the directory name is not the Wiki title.",
+        help="Explicit Wikipedia article URL to use as metadata source when the directory name is not the Wiki title.",
     )
     return parser.parse_args()
 
@@ -301,21 +303,33 @@ def main():
         print(f"❌ {exc}", file=sys.stderr)
         return 1
     counts = Counter(name.casefold() for name in output_names)
+    series_title = args.series_title
     wiki_series_metadata = None
     if not args.no_wiki:
         series_name = os.path.basename(base_dir)
-        if not args.wiki_url:
-            for volume, output_name in zip(volumes, output_names):
-                number = infer_volume_number(output_name)
-                if isinstance(number, int) and counts[output_name.casefold()] == 1:
-                    wiki_series_metadata = load_taiwan_catalog_metadata(series_name, volume[0], number)
-                    break
-        if wiki_series_metadata is not None:
-            manga = wiki_series_metadata.main_manga
-            print(f"  - ComicInfo 出版目录：{wiki_series_metadata.page_url} · {manga.taiwan_publishers[0]}", flush=True)
-        else:
+        catalog = None
+        for volume, output_name in zip(volumes, output_names):
+            number = infer_volume_number(output_name)
+            title = strip_series_prefix(os.path.splitext(output_name)[0], series_title or series_name)
+            if (not isinstance(number, int) or extract_special_label(title)
+                    or counts[output_name.casefold()] != 1
+                    or (len(volume) == 1 and split_volume_part(volume[0]))):
+                continue
+            catalog = load_taiwan_catalog_metadata(
+                series_name, volume[0], number, lower_epub=volume[1] if len(volume) == 2 else None,
+            )
+            break
+        if args.wiki_url or catalog is None:
             print(f"Looking up Wiki metadata for {series_name}...", flush=True)
             wiki_series_metadata = load_wiki_metadata_for_main(base_dir, args.wiki_url)
+        if catalog is not None:
+            print(f"  - ComicInfo 出版目录：{catalog.page_url} · {catalog.main_manga.taiwan_publishers[0]}", flush=True)
+            wiki_series_metadata = merge_catalog_edition(wiki_series_metadata, catalog)
+            detected_title = edition_series_title(series_name, catalog)
+            if series_title is None and detected_title != series_name:
+                series_title = detected_title
+                output_names = [volume_output_name(volume, series_title) for volume in volumes]
+                counts = Counter(name.casefold() for name in output_names)
 
     failures = False
     for volume, output_name in zip(volumes, output_names):
@@ -329,7 +343,7 @@ def main():
             convert_epub_volume(
                 volume,
                 wiki_series_metadata=wiki_series_metadata,
-                series_title=args.series_title,
+                series_title=series_title,
                 publisher=(args.publisher or "").strip() or None,
             )
         except Exception as exc:
@@ -339,4 +353,7 @@ def main():
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(errors="backslashreplace")
     sys.exit(main())

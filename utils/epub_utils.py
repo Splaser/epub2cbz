@@ -7,6 +7,8 @@ from typing import List
 import re
 from urllib.parse import unquote, urlsplit
 
+from utils.consts import IMG_EXT
+
 
 def extract_epub(epub_path: str, extract_dir: str):
     """解压 EPUB 到指定目录"""
@@ -105,9 +107,13 @@ def read_epub_comicinfo_fields(epub_root: str) -> EpubComicInfoFields:
     )
 
 
-def read_epub_catalog_fields(epub_path: str) -> tuple[list[str], list[str]]:
-    """Read creators and identifiers from the package document without extracting pages."""
+def read_epub_catalog_fields(epub_path: str) -> tuple[list[str], list[str], int]:
+    """Read catalog identifiers and estimate the page count without extracting images."""
     with zipfile.ZipFile(epub_path) as archive:
+        page_count = sum(
+            not entry.is_dir() and entry.filename.lower().endswith(IMG_EXT)
+            for entry in archive.infolist()
+        )
         try:
             container = ET.fromstring(archive.read("META-INF/container.xml"))
         except KeyError:
@@ -119,14 +125,15 @@ def read_epub_catalog_fields(epub_path: str) -> tuple[list[str], list[str]]:
                 None,
             )
             if not opf_path:
-                return [], []
+                return [], [], page_count
         metadata = ET.fromstring(archive.read(unquote(opf_path))).find("{*}metadata")
     if metadata is None:
-        return [], []
+        return [], [], page_count
     dc = "{http://purl.org/dc/elements/1.1/}"
     return (
         [element.text.strip() for element in metadata.findall(f"{dc}creator") if element.text],
         [element.text.strip() for element in metadata.findall(f"{dc}identifier") if element.text],
+        page_count,
     )
 
 

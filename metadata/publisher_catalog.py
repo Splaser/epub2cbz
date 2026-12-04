@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from http.client import HTTPException
 import json
 import re
@@ -20,6 +20,7 @@ from utils.metadata_utils import strip_regional_edition_suffix
 
 
 _TCSB = "https://www.tcsb.com.tw"
+_CITE = "https://www.cite.com.tw"
 _PUBLISHER_NAMES = {
     "尖端": "尖端出版",
     "尖端出版": "尖端出版",
@@ -44,6 +45,11 @@ _CREDIT = re.compile(
 )
 _MAX_EDITION_CANDIDATES = 4
 _CATALOG_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError)
+_NON_TAIWAN_EDITION = re.compile(r"香港版|港版|日本版|日版|大[陸陆]版|[陸陆]版|[簡简][中体體]")
+_EDITION_SUFFIX = re.compile(
+    r"\s*[([【]?\s*(?:尖端(?:出版)?|東立|青文|[台臺]灣角川|長鴻)?\s*"
+    r"(典藏版|完全版|愛藏版|珍藏版|新裝版|文庫版|豪華版)\s*[)\]】]?$"
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,7 @@ class _Credits:
     publisher: str
     writers: tuple[str, ...]
     artists: tuple[str, ...]
+    page_count: int | None = field(default=None, compare=False)
 
 
 def _fetch(url: str) -> bytes:
@@ -74,6 +81,42 @@ def _fetch(url: str) -> bytes:
 def _title_key(title: str) -> str:
     title = _COMIC_MARKER.sub("", unicodedata.normalize("NFKC", title).strip())
     return "".join(title.split()).casefold()
+
+
+def _split_edition(title: str) -> tuple[str, str | None]:
+    title = unicodedata.normalize("NFKC", title).strip()
+    match = _EDITION_SUFFIX.search(title)
+    if match and title[:match.start()].strip():
+        return title[:match.start()].strip(), match[1]
+    return title, None
+
+
+def edition_series_title(series_name: str, catalog: WikiSeriesMetadata) -> str:
+    """Keep an existing folder name, adding the verified edition to a bare title."""
+    base, edition = _split_edition(catalog.page_title)
+    if edition and _title_key(series_name) == _title_key(base):
+        return f"{series_name}（{edition}）"
+    return series_name
+
+
+def merge_catalog_edition(
+    wiki: WikiSeriesMetadata | None, catalog: WikiSeriesMetadata
+) -> WikiSeriesMetadata:
+    if wiki is None:
+        return catalog
+    edition = catalog.main_manga
+    raw_fields = {
+        key: value for key, value in wiki.main_manga.raw_fields.items()
+        if key not in {"冊數", "册数"}
+    }
+    if edition.volume_count is not None:
+        raw_fields["冊數"] = f"全{edition.volume_count}卷"
+    return replace(wiki, main_manga=replace(
+        wiki.main_manga,
+        taiwan_publishers=edition.taiwan_publishers,
+        volume_count=edition.volume_count,
+        raw_fields=raw_fields,
+    ))
 
 
 def _creator_keys(creators: list[str] | tuple[str, ...]) -> set[str]:
@@ -131,7 +174,8 @@ def _product_credits(url: str) -> _Credits | None:
         publisher = _PUBLISHER_NAMES.get(unicodedata.normalize("NFKC", match[2].strip()))
         if not publisher:
             return None
-        return _parse_credits(publisher, match[1])
+        pages = re.search(r"頁數\s*[:：]\s*(\d+)", text)
+        return replace(_parse_credits(publisher, match[1]), page_count=int(pages[1]) if pages else None)
     return None
 
 
@@ -155,13 +199,52 @@ def _matches_creator(local: set[str], credits: _Credits) -> bool:
     return bool(local and catalog and (local <= catalog or catalog <= local))
 
 
-def _lookup(series_name: str, volume_number: int, creators: list[str], identifiers: list[str]) -> WikiSeriesMetadata | None:
+def _cite_page_count(isbn: str) -> int | None:
+    isbn = normalize_isbn(isbn)
+    if not isbn:
+        return None
+    query = urlencode({"keywords": isbn})
+    search = BeautifulSoup(_fetch(f"{_CITE}/search_result?{query}"), "html.parser")
+    paths = dict.fromkeys(
+        link["href"] for link in search.select('a[href^="/book?id="]')
+        if re.fullmatch(r"/book\?id=\d+", link["href"])
+    )
+    for path in list(paths)[:_MAX_EDITION_CANDIDATES]:
+        product = BeautifulSoup(_fetch(f"{_CITE}{path}"), "html.parser")
+        for script in product.select('script[type="application/ld+json"]'):
+            try:
+                data = json.loads(script.string or "")
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get("@type") == "Book" and data.get("isbn") == isbn:
+                pages = data.get("numberOfPages")
+                if isinstance(pages, int) and pages > 0:
+                    return pages
+    return None
+
+
+def _catalog_page_count(volume: _Volume, credits: _Credits) -> int | None:
+    # TCSB lists 192 pages for the 392-page Sharp Point Usogui vol. 1.
+    if credits.publisher == "尖端出版":
+        try:
+            return _cite_page_count(volume.sku)
+        except _CATALOG_ERRORS:
+            return None
+    return credits.page_count
+
+
+def _lookup(
+    series_name: str, volume_number: int, creators: list[str], identifiers: list[str],
+    *, page_count: int | None = None,
+) -> WikiSeriesMetadata | None:
     isbns = {isbn for item in identifiers if (isbn := normalize_isbn(item))}
     local_creators = _creator_keys(creators)
-    if not isbns and not local_creators:
+    if not isbns and not local_creators and not page_count:
         return None
 
-    search_title = _COMIC_MARKER.sub("", strip_regional_edition_suffix(series_name).strip())
+    local_title = strip_regional_edition_suffix(series_name)
+    search_title, local_edition = _split_edition(local_title)
+    search_title = _COMIC_MARKER.sub("", search_title)
     title_key = _title_key(search_title)
     if len(title_key) < 2 and not isbns:
         return None
@@ -176,18 +259,41 @@ def _lookup(series_name: str, volume_number: int, creators: list[str], identifie
     if isbns and len(exact) != 1:
         return None
 
-    candidates = exact or [
-        item for item in results
-        if _title_key(item.title) == title_key and item.number == volume_number
-    ]
+    candidates = exact
+    if not candidates:
+        candidates = []
+        for item in results:
+            work, edition = _split_edition(item.title)
+            if item.number != volume_number or _title_key(work) != title_key:
+                continue
+            if local_edition and edition != local_edition:
+                continue
+            if page_count or _title_key(item.title) == _title_key(local_title):
+                candidates.append(item)
     candidates = list({item.url: item for item in candidates}.values())
     if not candidates or len(candidates) > _MAX_EDITION_CANDIDATES:
         return None
     matches = []
     for candidate in candidates:
         credits = _product_credits(candidate.url)
-        if credits and (exact or _matches_creator(local_creators, credits)):
+        if credits and (exact or not local_creators or _matches_creator(local_creators, credits)):
             matches.append((candidate, credits))
+    if not exact and page_count:
+        page_matches = []
+        for candidate, credits in matches:
+            expected = _catalog_page_count(candidate, credits)
+            if not expected:
+                # An unverified candidate cannot break a tie between editions.
+                return None
+            tolerance = max(12, expected // 10)
+            if abs(page_count - expected) <= tolerance:
+                page_matches.append((candidate, credits, expected))
+        if len(page_matches) != 1:
+            return None
+        volume, credits, expected = page_matches[0]
+        print(f"  - 出版目录页数匹配：第 {volume_number} 卷，样本 {page_count} 页，"
+              f"书目 {expected} 页 · {credits.publisher} · {volume.title}", flush=True)
+        matches = [(volume, credits)]
     if len(matches) != 1:
         return None
 
@@ -222,15 +328,29 @@ def _lookup(series_name: str, volume_number: int, creators: list[str], identifie
     )
 
 
-def load_taiwan_catalog_metadata(series_name: str, epub_path: str, volume_number: int) -> WikiSeriesMetadata | None:
-    # Explicit Hong Kong editions must never inherit a Taiwanese publisher.
-    if re.search(r"香港版|港版|日本版|日版|大[陸陆]版|[陸陆]版|[簡简][中体體]", series_name):
+def load_taiwan_catalog_metadata(
+    series_name: str, epub_path: str, volume_number: int, *, lower_epub: str | None = None,
+) -> WikiSeriesMetadata | None:
+    if _NON_TAIWAN_EDITION.search(series_name):
         return None
     try:
-        creators, identifiers = read_epub_catalog_fields(epub_path)
-    except (OSError, KeyError, BadZipFile, ParseError):
+        creators, identifiers, page_count = read_epub_catalog_fields(epub_path)
+        if lower_epub:
+            lower_creators, lower_identifiers, lower_pages = read_epub_catalog_fields(lower_epub)
+            creators += lower_creators
+            identifiers += lower_identifiers
+            page_count += lower_pages
+        return _lookup(series_name, volume_number, creators, identifiers, page_count=page_count)
+    except (*_CATALOG_ERRORS, BadZipFile, ParseError):
+        return None
+
+
+def load_taiwan_catalog_metadata_for_pages(
+    series_name: str, volume_number: int, page_count: int,
+) -> WikiSeriesMetadata | None:
+    if _NON_TAIWAN_EDITION.search(series_name):
         return None
     try:
-        return _lookup(series_name, volume_number, creators, identifiers)
+        return _lookup(series_name, volume_number, [], [], page_count=page_count)
     except _CATALOG_ERRORS:
         return None

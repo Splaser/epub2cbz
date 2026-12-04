@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
@@ -126,7 +127,24 @@ class WikiClient:
         return self.page_data(results[0].title)
 
     def page_data_for_url(self, url: str) -> WikiPageData:
-        return self.page_data(wiki_title_from_url(url))
+        title = wiki_title_from_url(url)
+        host = urlparse(url.strip()).hostname or ""
+        language = re.fullmatch(r"([a-z][a-z0-9-]*)(?:\.m)?\.wikipedia\.org", host)
+        if not language:
+            return self.page_data(title)
+        wiki_host = f"{language[1]}.wikipedia.org"
+        if wiki_host == urlparse(self.api_url).hostname:
+            return self.page_data(title)
+        origin = f"https://{wiki_host}"
+        client = WikiClient(
+            api_url=f"{origin}/w/api.php",
+            rest_summary_url=f"{origin}/api/rest_v1/page/summary/{{}}",
+            user_agent=self.user_agent,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            sleep=self.sleep,
+        )
+        return client.page_data(title)
 
     def _query_page(self, title: str) -> dict[str, Any]:
         return self._get_json(

@@ -117,6 +117,10 @@ epub2cbz.exe
 `Number`，并保留文件名里的卷号供 Kavita 分卷。特典使用 `Format=Special`。只有可确认的
 完结卷数才写入 `Count`，以免把连载误标为完结。EPUB 中的有效 ISBN 使用 `GTIN` 写入。
 
+同一部漫画有多个出版版本时，每个目录放一个版本。程序用一卷普通整卷作为样本，
+有 ISBN 时按 ISBN 查找，否则按该卷的书目页数范围识别台湾出版版本；同一批次复用
+识别结果。目录名已有版本后缀时沿用该名称。CBZ 修复也支持这项比对。
+
 ```bash
 epub2cbz.exe --wiki-url "https://zh.wikipedia.org/wiki/JoJolion"
 ```

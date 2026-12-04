@@ -26,6 +26,11 @@ from metadata.epub_comicinfo import (
     load_exact_wiki_series_for_dir,
     load_wiki_series_for_url,
 )
+from metadata.publisher_catalog import (
+    edition_series_title,
+    load_taiwan_catalog_metadata_for_pages,
+    merge_catalog_edition,
+)
 from metadata.wiki_models import WikiSeriesMetadata
 from metadata.wiki_scraper import build_series_metadata_from_file
 from metadata.wiki_to_comicinfo import wiki_series_to_comicinfo
@@ -53,7 +58,7 @@ def parse_args() -> argparse.Namespace:
     metadata = parser.add_mutually_exclusive_group()
     metadata.add_argument("--probe-dir", help="Directory containing 02_summary.json/03_page_full.json/05_wikitext.txt.")
     metadata.add_argument("--wikitext", help="Local 05_wikitext.txt file.")
-    metadata.add_argument("--wiki-url", help="Explicit zh.wikipedia page URL to use as metadata source.")
+    metadata.add_argument("--wiki-url", help="Explicit Wikipedia article URL to use as metadata source.")
 
     parser.add_argument("--query", help="Optional query hint for selecting a Manga block.")
     parser.add_argument("--page-title", help="Wiki page title override.")
@@ -106,6 +111,12 @@ def main() -> None:
         return
 
     wiki = resolve_wiki_metadata(args, target_dir)
+    catalog = resolve_catalog_metadata(args, target_dir, cbz_paths)
+    if catalog is not None:
+        wiki = merge_catalog_edition(wiki, catalog)
+        if args.series_title is None and args.series_title_from_dir is not False:
+            args.series_title = edition_series_title(target_dir.name, catalog)
+        args.series_sort = args.series_sort or args.series_title
     if wiki is None:
         print(f"  - skip ComicInfo repair: no exact Wiki metadata for {target_dir.name}")
         return
@@ -233,6 +244,18 @@ def resolve_cbz_paths(args: argparse.Namespace) -> list[Path]:
 
     root = Path(args.dir).resolve() if args.dir else get_base_dir()
     return sorted(path for path in root.glob("*.cbz") if path.is_file())
+
+
+def resolve_catalog_metadata(
+    args: argparse.Namespace, target_dir: Path, cbz_paths: list[Path],
+) -> Optional[WikiSeriesMetadata]:
+    for path in cbz_paths:
+        series_title = resolve_series_title(path, args) or target_dir.name
+        title = clean_series_title(strip_series_prefix(path.stem, series_title), target_dir.name)
+        number = extract_volume_number(title)
+        if isinstance(number, int) and not extract_special_label(title):
+            return load_taiwan_catalog_metadata_for_pages(target_dir.name, number, count_cbz_pages(path))
+    return None
 
 
 def process_cbz(

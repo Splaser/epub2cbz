@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from comicinfo_repair import infer_volume_number, process_cbz, resolve_wiki_metadata
+from comicinfo_repair import infer_volume_number, process_cbz, resolve_catalog_metadata, resolve_wiki_metadata
 from metadata.wiki_models import WikiMangaInfo, WikiSeriesMetadata
 
 
@@ -92,6 +92,19 @@ class RepairMetadataTests(unittest.TestCase):
             infer_volume_number("範馬刃牙 - 外傳 第010.5册.cbz"),
             "10.5",
         )
+
+    def test_catalog_uses_one_regular_volume_for_the_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            series_dir = Path(temp_dir) / "噬謊者 (典藏版)"
+            series_dir.mkdir()
+            paths = [series_dir / name for name in ("番外 第1卷.cbz", "Vol.01.cbz", "Vol.02.cbz")]
+            for path in paths:
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("001.jpg", b"image")
+                    archive.writestr("ComicInfo.xml", b"<ComicInfo/>")
+            with patch("comicinfo_repair.load_taiwan_catalog_metadata_for_pages") as load:
+                self.assertIs(resolve_catalog_metadata(_repair_args(), series_dir, paths), load.return_value)
+                load.assert_called_once_with(series_dir.name, 1, 1)
 
     def test_repair_writes_edition_count_and_kavita_year(self):
         wiki = WikiSeriesMetadata(

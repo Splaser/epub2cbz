@@ -37,8 +37,33 @@ WIKI_TITLE_OVERRIDES = {
 WikiCandidateSelector = Callable[[str, list[WikiSearchItem]], Optional[str]]
 
 
-# The zh.wikipedia disambiguation page links to a manga article that is missing.
-def _publisher_metadata(series_name: str) -> Optional[WikiSeriesMetadata]:
+# A verified work may lack a standalone article or a structured manga infobox.
+def _verified_series_metadata(series_name: str) -> Optional[WikiSeriesMetadata]:
+    if _match_key(series_name) in {"東京80年代", "东京80年代", "東京エイティーズ", "tokyoeighties"}:
+        # Work and setting: jawiki Q11524077. Genre and final volume: Shogakukan
+        # e-comi title 091870010000d0000000. Taiwan edition: Tong Li colophons.
+        return WikiSeriesMetadata(
+            page_title="東京エイティーズ",
+            pageid=389469,
+            page_url="https://ja.wikipedia.org/wiki/東京エイティーズ",
+            wikibase_item="Q11524077",
+            summary="廣告公司職員真壁純平接到大學好友的死訊，又與昔日戀人重逢，"
+                    "回想起八〇年代在東京與四名友人度過的大學生活。",
+            main_manga=WikiMangaInfo(
+                title="東京80年代",
+                original_title="東京エイティーズ",
+                author=["安童夕馬"],
+                penciller=["大石知征"],
+                taiwan_publishers=["東立出版社"],
+                japan_publishers=["小学館"],
+                magazine=["ビッグコミックスピリッツ"],
+                volume_count=11,
+                genre=["戀愛"],
+                tags=["青年漫畫", "大學校園", "1980年代", "東京"],
+            ),
+        )
+
+    # The zh.wikipedia disambiguation page links to a manga article that is missing.
     if _title_key(series_name) not in {"白色巨塔", "白色巨塔 漫畫版", "白色巨塔 漫画版"}:
         return None
     return WikiSeriesMetadata(
@@ -79,11 +104,11 @@ def load_exact_wiki_series_for_dir(
     if not series_name:
         return None
 
-    publisher_metadata = _publisher_metadata(series_name)
+    publisher_metadata = _verified_series_metadata(series_name)
     if publisher_metadata is not None:
         manga = publisher_metadata.main_manga
         print(
-            f"  - ComicInfo 出版社资料：{publisher_metadata.page_title}，"
+            f"  - ComicInfo 已核实资料：{publisher_metadata.page_title}，"
             f"{manga.taiwan_publishers[0]}，全 {manga.volume_count} 卷"
         )
         return publisher_metadata
@@ -362,7 +387,13 @@ def load_wiki_series_for_url(
 
     try:
         page_data = wiki_client.page_data_for_url(wiki_url)
-        series = build_series_metadata_from_page_data(page_data, query=series_name)
+        try:
+            series = build_series_metadata_from_page_data(page_data, query=series_name)
+        except ValueError:
+            verified = _verified_series_metadata(page_data.title)
+            if verified is None or not verified.wikibase_item or verified.wikibase_item != page_data.wikibase_item:
+                raise
+            series = verified
     except Exception as exc:
         print(f"  - skip Wiki ComicInfo URL: {wiki_url} failed ({exc})")
         return None
