@@ -50,6 +50,8 @@ _GENRE_PATTERNS = (
     ("Science fiction", re.compile(r"(?:科幻|科學幻想|科学幻想|science[ -]?fiction|sci-fi)", re.I)),
     ("Mystery", re.compile(r"(?:推理|懸疑|悬疑|偵探|侦探|mystery|detective)", re.I)),
     ("Thriller", re.compile(r"(?:驚悚|惊悚|thriller)", re.I)),
+    ("Gambling", re.compile(r"(?:賭博|赌博|gambling)", re.I)),
+    ("Psychological", re.compile(r"(?:心理戰|心理战|心理鬥爭|心理斗争|psychological)", re.I)),
     ("Horror", re.compile(r"(?:恐怖|獵奇|猎奇|horror)", re.I)),
     ("Romance", re.compile(r"(?:戀愛|恋爱|愛情|爱情|浪漫|romance)", re.I)),
     ("Comedy", re.compile(r"(?:喜劇|喜剧|搞笑|幽默|comedy)", re.I)),

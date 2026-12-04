@@ -4,6 +4,7 @@ from filecmp import cmp
 from hashlib import sha256
 import html
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
@@ -19,8 +20,10 @@ from images.filter import (
 )
 from images.splitter import prepare_epub_page
 from metadata.epub_comicinfo import (
+    SERIES_METADATA_CACHE_NAME,
     build_comicinfo_xml_for_epub,
     infer_volume_number,
+    load_cached_wiki_series,
     load_exact_wiki_series_for_dir,
     load_wiki_series_for_url,
 )
@@ -322,6 +325,10 @@ def main():
         if args.wiki_url or catalog is None:
             print(f"Looking up Wiki metadata for {series_name}...", flush=True)
             wiki_series_metadata = load_wiki_metadata_for_main(base_dir, args.wiki_url)
+        else:
+            wiki_series_metadata = load_cached_wiki_series(
+                Path(base_dir) / SERIES_METADATA_CACHE_NAME, expected_series_name=series_name,
+            )
         if catalog is not None:
             print(f"  - ComicInfo 出版目录：{catalog.page_url} · {catalog.main_manga.taiwan_publishers[0]}", flush=True)
             wiki_series_metadata = merge_catalog_edition(wiki_series_metadata, catalog)

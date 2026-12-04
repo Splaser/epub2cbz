@@ -11,6 +11,7 @@ from PIL import Image
 from builder.cbz_builder import make_cbz
 from main import epub_to_cbz_fixed, main
 from metadata.comicinfo import ComicInfo
+from metadata.epub_comicinfo import SERIES_METADATA_CACHE_NAME, save_cached_wiki_series
 from metadata.wiki_models import WikiMangaInfo, WikiSeriesMetadata
 
 
@@ -192,6 +193,35 @@ class EpubConversionTests(unittest.TestCase):
                     self.assertEqual(info.language_iso, "zh-TW")
                     self.assertIsNone(info.age_rating)
             lookup.assert_not_called()
+
+    def test_catalog_edition_keeps_cached_work_metadata(self):
+        self.write_epub(["page.png"], {"page.png": self.png("red")})
+        cached = WikiSeriesMetadata(
+            page_title="Example", pageid=1, page_url=None, wikibase_item=None,
+            summary="A story about high-stakes games.",
+            main_manga=WikiMangaInfo(title="Example", volume_count=49, genre=["賭博", "心理戰"]),
+        )
+        catalog = WikiSeriesMetadata(
+            page_title="Example", pageid=0, page_url=None, wikibase_item=None,
+            summary=None, main_manga=WikiMangaInfo(title="Example", taiwan_publishers=["尖端出版"]),
+        )
+        save_cached_wiki_series(
+            self.series_dir / SERIES_METADATA_CACHE_NAME, series_name=self.series_dir.name, wiki_series=cached,
+        )
+        with (
+            patch("sys.argv", ["epub2cbz", str(self.epub)]),
+            patch("main.load_taiwan_catalog_metadata", return_value=catalog),
+            patch("main.load_wiki_metadata_for_main") as load_wiki,
+        ):
+            self.assertEqual(main(), 0)
+        load_wiki.assert_not_called()
+
+        with zipfile.ZipFile(self.cbz) as archive:
+            info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
+        self.assertEqual(info.summary, cached.summary)
+        self.assertEqual(info.genre, ["Gambling", "Psychological"])
+        self.assertEqual(info.publisher, "尖端出版")
+        self.assertIsNone(info.count)
 
     def test_legacy_opf_filters_duplicate_cover_ad_document_and_end_card_reference(self):
         cover = self.png("blue")
