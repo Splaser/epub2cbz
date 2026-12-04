@@ -19,6 +19,7 @@ from metadata.comicinfo_archive import (
     write_comicinfo_to_cbz,
 )
 from metadata.epub_comicinfo import build_comicinfo_xml_for_epub
+from utils.consts import KMOE_END_CARD
 
 
 def iter_images_recursive(root_dir: str):
@@ -184,15 +185,12 @@ def get_base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-_KMOE_END_CARD = (86934, "cdc4a0dd92011239fc9d9c5e83667de2fa1722c73f265865760b09f8c3e2d1a9")
-
-
 def is_end_card_name(name):
     return Path(name.replace("\\", "/")).stem.casefold() == "theendinfo"
 
 
 def end_card_hashes(folder):
-    size, digest = _KMOE_END_CARD
+    size, digest = KMOE_END_CARD
     hashes_by_size = {size: {digest}}
     for epub in sorted(folder.iterdir()):
         if epub.suffix.lower() != ".epub" or not epub.is_file():

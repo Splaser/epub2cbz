@@ -3,6 +3,9 @@
 # 支持的图片扩展名
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 
+# Byte size and SHA-256 of the Kmoe end card verified in the source EPUBs.
+KMOE_END_CARD = (86934, "cdc4a0dd92011239fc9d9c5e83667de2fa1722c73f265865760b09f8c3e2d1a9")
+
 # HTML / 尾页 / 广告关键字
 BAD_KEYWORDS_COMMON = {
     "createby",

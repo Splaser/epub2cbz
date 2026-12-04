@@ -1,4 +1,5 @@
 import io
+from hashlib import sha256
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -244,6 +245,26 @@ class EpubConversionTests(unittest.TestCase):
         with zipfile.ZipFile(self.cbz) as archive:
             self.assertEqual(archive.namelist(), ["0001.png", "ComicInfo.xml"])
             self.assertEqual(archive.read("0001.png"), cover)
+
+    def test_renamed_end_card_filtered_without_removing_a_real_theend_page(self):
+        story_page = self.png("red")
+        end_card = self.png("blue")
+        self.write_epub(
+            ["page-01.xhtml", "theend.html"],
+            {
+                "page-01.xhtml": '<img src="page-01.png"/>',
+                "page-01.png": end_card,
+                "theend.html": '<title>THE END</title><img src="page-02.png"/>',
+                "page-02.png": story_page,
+            },
+        )
+        fingerprint = (len(end_card), sha256(end_card).hexdigest())
+        with patch("main.KMOE_END_CARD", fingerprint):
+            epub_to_cbz_fixed(self.epub)
+
+        with zipfile.ZipFile(self.cbz) as archive:
+            self.assertEqual(archive.namelist(), ["0001.png", "ComicInfo.xml"])
+            self.assertEqual(archive.read("0001.png"), story_page)
 
     def test_zero_pages_never_create_or_replace_an_archive(self):
         self.write_epub(["page.xhtml"], {"page.xhtml": "<p>No image pages</p>"})

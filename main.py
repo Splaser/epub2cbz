@@ -30,6 +30,7 @@ from metadata.epub_comicinfo import (
 from metadata.publisher_catalog import edition_series_title, load_taiwan_catalog_metadata, merge_catalog_edition
 from metadata.wiki_models import WikiSearchItem
 from parser.html_parser import extract_image_references, is_image_file
+from utils.consts import KMOE_END_CARD
 from utils.epub_utils import (
     EpubComicInfoFields,
     extract_epub,
@@ -124,11 +125,15 @@ def prepare_epub_pages(epub_path: str, work_dir: str) -> tuple[list[str], EpubCo
     opening_pages, pages = collect_epub_pages(epub_root)
     images = []
     opening_images = []
+    end_card_size, end_card_digest = KMOE_END_CARD
     for references, target in ((opening_pages, opening_images), (pages, images)):
         for path, rotate in references:
             stem = os.path.splitext(os.path.basename(path).lower())[0]
             if stem in _EPUB_AD_STEMS:
                 log_skip("ad-image-name", path)
+                continue
+            if os.path.getsize(path) == end_card_size and page_digest(path).hex() == end_card_digest:
+                log_skip("kmoe-end-card", path)
                 continue
             reason = get_garbage_image_reason(path)
             if reason:
