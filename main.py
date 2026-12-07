@@ -10,6 +10,7 @@ import sys
 import tempfile
 from typing import Callable, Optional
 from builder.cbz_builder import make_cbz
+from chapter_packs import assemble_chapter_packs
 from images.cv_cover_dedup import cover_indices_to_keep, is_rgb_color_image
 from images.filter import (
     get_garbage_image_reason,
@@ -27,7 +28,12 @@ from metadata.epub_comicinfo import (
     load_exact_wiki_series_for_dir,
     load_wiki_series_for_url,
 )
-from metadata.publisher_catalog import edition_series_title, load_taiwan_catalog_metadata, merge_catalog_edition
+from metadata.publisher_catalog import (
+    edition_series_title,
+    load_taiwan_catalog_metadata,
+    load_taiwan_catalog_metadata_for_pages,
+    merge_catalog_edition,
+)
 from metadata.wiki_models import WikiSearchItem
 from parser.html_parser import extract_image_references, is_image_file
 from utils.consts import KMOE_END_CARD
@@ -35,6 +41,7 @@ from utils.epub_utils import (
     EpubComicInfoFields,
     extract_epub,
     fallback_all_images,
+    find_epub_cover_image,
     get_html_files_by_spine,
     read_epub_comicinfo_fields,
 )
@@ -147,6 +154,12 @@ def prepare_epub_pages(epub_path: str, work_dir: str) -> tuple[list[str], EpubCo
     return images, read_epub_comicinfo_fields(epub_root)
 
 
+def prepare_chapter_pack(epub_path: str, work_dir: str) -> tuple[list[str], str | None, EpubComicInfoFields]:
+    pages, metadata = prepare_epub_pages(epub_path, work_dir)
+    cover = find_epub_cover_image(os.path.join(work_dir, "epub"))
+    return pages, cover, metadata
+
+
 def page_digest(path: str) -> bytes:
     digest = sha256()
     with open(path, "rb") as image:
@@ -226,7 +239,22 @@ def parse_args():
         "--wiki-url",
         help="Explicit Wikipedia article URL to use as metadata source when the directory name is not the Wiki title.",
     )
-    return parser.parse_args()
+    assembly = parser.add_argument_group("experimental chapter pack assembly")
+    assembly.add_argument("--assemble-volume", type=int, metavar="N", help="Create one volume from complete chapter packs.")
+    assembly.add_argument("--chapter-range", metavar="START-END", help="Expected chapter span in this volume.")
+    assembly.add_argument("--chapter-pack", action="append", metavar="EPUB", help="EPUB chapter pack. Repeat for multiple packs.")
+    assembly.add_argument("--output-dir", help="Assembly output directory. Defaults to the pack directory.")
+    covers = assembly.add_mutually_exclusive_group()
+    covers.add_argument("--cover-page", help="Download the cover from a BOOK☆WALKER Taiwan product page.")
+    covers.add_argument("--cover-file", help="Use a local portrait cover image.")
+
+    args = parser.parse_args()
+    if args.assemble_volume is not None:
+        if args.epub or not args.chapter_pack or not args.chapter_range:
+            parser.error("--assemble-volume requires --chapter-range and --chapter-pack instead of a positional EPUB")
+    elif any((args.chapter_range, args.chapter_pack, args.output_dir, args.cover_page, args.cover_file)):
+        parser.error("chapter pack options require --assemble-volume")
+    return args
 
 
 def choose_wiki_candidate(
@@ -275,8 +303,27 @@ def load_wiki_metadata_for_main(base_dir, wiki_url=None):
     )
 
 
+def load_chapter_pack_metadata(source_dir, series, volume, wiki_url, page_count):
+    if wiki_url:
+        return load_wiki_metadata_for_main(source_dir, wiki_url)
+    catalog = load_taiwan_catalog_metadata_for_pages(series, volume, page_count)
+    if catalog is not None:
+        return catalog
+    if source_dir.name == series:
+        return load_wiki_metadata_for_main(source_dir)
+    return None
+
+
 def main():
     args = parse_args()
+    if args.assemble_volume is not None:
+        try:
+            assemble_chapter_packs(args, prepare_chapter_pack, load_chapter_pack_metadata)
+        except (OSError, ValueError) as exc:
+            print(f"❌ Chapter pack assembly failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
     epub_path = None
     if args.epub:
         epub_path = os.path.abspath(args.epub)

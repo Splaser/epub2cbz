@@ -137,6 +137,19 @@ def read_epub_catalog_fields(epub_path: str) -> tuple[list[str], list[str], int]
     )
 
 
+def find_epub_cover_image(epub_root: str) -> str | None:
+    opf_path = find_opf_path(epub_root)
+    root = ET.parse(opf_path).getroot()
+    cover_ids = {
+        node.get("content") for node in root.findall("{*}metadata/{*}meta")
+        if node.get("name") == "cover" and node.get("content")
+    }
+    for item in root.findall("{*}manifest/{*}item"):
+        if item.get("id") in cover_ids or "cover-image" in item.get("properties", "").split():
+            return resolve_fs_path(os.path.dirname(opf_path), item.get("href", ""), epub_root)
+    return None
+
+
 def parse_opf(opf_path: str, epub_root: str):
     tree = ET.parse(opf_path)
     root = tree.getroot()

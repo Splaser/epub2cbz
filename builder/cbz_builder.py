@@ -9,7 +9,7 @@ def is_image_file(path: str) -> bool:
     return path.lower().endswith(IMG_EXT)
 
 
-def make_cbz(image_paths, output_cbz, comicinfo_xml=None):
+def make_cbz(image_paths, output_cbz, comicinfo_xml=None, *, overwrite=True):
     output_dir = os.path.dirname(os.path.abspath(output_cbz))
     fd, temporary_cbz = tempfile.mkstemp(
         prefix=f".{os.path.basename(output_cbz)}.",
@@ -37,7 +37,10 @@ def make_cbz(image_paths, output_cbz, comicinfo_xml=None):
             bad_entry = cbz.testzip()
             if bad_entry is not None:
                 raise RuntimeError(f"CBZ verification failed at {bad_entry}")
-        os.replace(temporary_cbz, output_cbz)
+        if overwrite:
+            os.replace(temporary_cbz, output_cbz)
+        else:
+            os.link(temporary_cbz, output_cbz)
     finally:
         if os.path.isfile(temporary_cbz):
             os.remove(temporary_cbz)
