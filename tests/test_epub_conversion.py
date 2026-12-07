@@ -200,11 +200,11 @@ class EpubConversionTests(unittest.TestCase):
         cached = WikiSeriesMetadata(
             page_title="Example", pageid=1, page_url=None, wikibase_item=None,
             summary="A story about high-stakes games.",
-            main_manga=WikiMangaInfo(title="Example", volume_count=49, genre=["賭博", "心理戰"]),
+            main_manga=WikiMangaInfo(title="Example", author=["原作者"], volume_count=49, genre=["賭博", "心理戰"]),
         )
         catalog = WikiSeriesMetadata(
             page_title="Example", pageid=0, page_url=None, wikibase_item=None,
-            summary=None, main_manga=WikiMangaInfo(title="Example", taiwan_publishers=["尖端出版"]),
+            summary=None, main_manga=WikiMangaInfo(title="Example", author=["原作者"], taiwan_publishers=["尖端出版"]),
         )
         save_cached_wiki_series(
             self.series_dir / SERIES_METADATA_CACHE_NAME, series_name=self.series_dir.name, wiki_series=cached,

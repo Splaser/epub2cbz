@@ -102,7 +102,7 @@ def edition_series_title(series_name: str, catalog: WikiSeriesMetadata) -> str:
 def merge_catalog_edition(
     wiki: WikiSeriesMetadata | None, catalog: WikiSeriesMetadata
 ) -> WikiSeriesMetadata:
-    if wiki is None:
+    if wiki is None or not _same_manga_work(wiki, catalog):
         return catalog
     edition = catalog.main_manga
     raw_fields = {
@@ -126,6 +126,37 @@ def _creator_keys(creators: list[str] | tuple[str, ...]) -> set[str]:
         for name in re.split(r"[,，、;；／/]", unicodedata.normalize("NFKC", credit))
         if name.strip()
     }
+
+
+def _same_manga_work(wiki: WikiSeriesMetadata, catalog: WikiSeriesMetadata) -> bool:
+    def work_titles(series: WikiSeriesMetadata) -> set[str]:
+        manga = series.main_manga
+        return {
+            _title_key(_split_edition(strip_regional_edition_suffix(title))[0])
+            for title in (manga.title or series.page_title, manga.original_title, manga.english_title)
+            if title
+        } - {""}
+
+    def work_credits(creators: list[str]) -> set[str]:
+        return _creator_keys([
+            re.sub(r"[（(](?:原作|原著|作畫|作画|漫畫|漫画|著|繪|绘)[）)]", "", credit)
+            for credit in creators
+        ])
+
+    if not work_titles(wiki) & work_titles(catalog):
+        return False
+    wiki_manga, edition = wiki.main_manga, catalog.main_manga
+    wiki_writers, wiki_artists = work_credits(wiki_manga.author), work_credits(wiki_manga.penciller)
+    catalog_writers, catalog_artists = work_credits(edition.author), work_credits(edition.penciller)
+    if catalog_artists and not catalog_artists & wiki_artists:
+        return False
+    if wiki_writers and catalog_writers and not wiki_writers & catalog_writers:
+        return False
+    wiki_creators = wiki_writers | wiki_artists
+    catalog_creators = catalog_writers | catalog_artists
+    return bool(wiki_creators and catalog_creators and (
+        wiki_creators <= catalog_creators or catalog_creators <= wiki_creators
+    ))
 
 
 def _search(query: str) -> list[_Volume]:
@@ -276,7 +307,10 @@ def _lookup(
     matches = []
     for candidate in candidates:
         credits = _product_credits(candidate.url)
-        if credits and (exact or not local_creators or _matches_creator(local_creators, credits)):
+        if credits is None or (not exact and local_creators and not _creator_keys(credits.writers + credits.artists)):
+            # Missing details leave the candidate in contention.
+            return None
+        if exact or not local_creators or _matches_creator(local_creators, credits):
             matches.append((candidate, credits))
     if not exact and page_count:
         page_matches = []

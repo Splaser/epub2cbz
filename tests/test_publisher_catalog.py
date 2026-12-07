@@ -9,7 +9,9 @@ from metadata.publisher_catalog import (
     edition_series_title,
     load_taiwan_catalog_metadata,
     load_taiwan_catalog_metadata_for_pages,
+    merge_catalog_edition,
 )
+from metadata.wiki_models import WikiMangaInfo, WikiSeriesMetadata
 
 
 class PublisherCatalogTests(unittest.TestCase):
@@ -84,6 +86,46 @@ class PublisherCatalogTests(unittest.TestCase):
             patch("metadata.publisher_catalog._cite_page_count", return_value=392),
         ):
             self.assertIsNone(load_taiwan_catalog_metadata_for_pages("噬謊者", 1, 400))
+
+    def test_unverified_candidate_does_not_break_an_edition_tie(self):
+        regular = _Volume("噬謊者", 1, True, "", "https://example.test/regular")
+        deluxe = _Volume("噬謊者【典藏版】", 1, True, "", "https://example.test/deluxe")
+        known = _Credits("青文出版社", ("迫稔雄",), (), page_count=200)
+        for other, should_match in (
+            (None, False),
+            (_Credits("青文出版社", (), (), page_count=200), False),
+            (_Credits("青文出版社", ("其他作者",), (), page_count=200), True),
+        ):
+            with (
+                self.subTest(other=other),
+                patch("metadata.publisher_catalog._search", return_value=[regular, deluxe]),
+                patch("metadata.publisher_catalog._product_credits", side_effect=[known, other]),
+            ):
+                result = _lookup("噬謊者", 1, ["迫稔雄"], [], page_count=200)
+                self.assertEqual(result.page_url if result else None, regular.url if should_match else None)
+
+    def test_catalog_merge_checks_manga_title_and_creators(self):
+        def metadata(title, manga_title, writers, artists, summary=None, count=None):
+            return WikiSeriesMetadata(
+                page_title=title, pageid=0, page_url=None, wikibase_item=None, summary=summary,
+                main_manga=WikiMangaInfo(
+                    title=manga_title, author=writers, penciller=artists, volume_count=count,
+                ),
+            )
+
+        catalog = metadata("作品【典藏版】", "作品【典藏版】", ["原作者"], ["漫畫家"], count=5)
+        records = (
+            metadata("作品", "作品 (漫畫)", ["原作者（原作）"], ["漫畫家"], summary="漫畫簡介"),
+            metadata("作品", "作品", ["原作者"], ["小說插畫家"], summary="小說簡介"),
+            metadata("作品", "作品", [], [], summary="同名小說簡介"),
+            metadata("作品", "續作", ["原作者"], ["漫畫家"], summary="續作簡介"),
+        )
+        merged = merge_catalog_edition(records[0], catalog)
+        self.assertEqual(merged.summary, "漫畫簡介")
+        self.assertEqual(merged.main_manga.volume_count, 5)
+        for wiki in records[1:]:
+            with self.subTest(summary=wiki.summary):
+                self.assertIs(merge_catalog_edition(wiki, catalog), catalog)
 
     def test_cite_counts_pages_only_for_the_requested_isbn(self):
         search = b'<a href="/book?id=1">First</a><a href="/book?id=2">Second</a>'
