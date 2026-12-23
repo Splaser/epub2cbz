@@ -23,7 +23,10 @@ except ModuleNotFoundError:
 
 
 INFOBOX_HEADER = "infobox animanga/headerofja"
+INFOBOX_NAME = "infobox animanga/name"
 INFOBOX_MANGA = "infobox animanga/manga"
+
+TITLE_ALIAS_FIELDS = ("作品原名", "官方譯名", "官方译名", "正式譯名", "正式译名", "常用譯名", "常用译名")
 
 EDITION_QUERY_ALIASES = {
     "愛藏版": ("文庫版", "文库版"),
@@ -478,14 +481,27 @@ def select_manga_block(
     manga_blocks: list[WikiMangaInfo],
     query: Optional[str] = None,
     page_title: Optional[str] = None,
+    *,
+    title_aliases: tuple[str, ...] = (),
 ) -> Optional[WikiMangaInfo]:
     if not manga_blocks:
         return None
 
-    if not query:
+    if not query or not (query_key := _match_key(query)):
         return manga_blocks[0]
 
     # The first manga block often omits its title and inherits the article title.
+    for index, block in enumerate(manga_blocks):
+        title = block.title or (page_title if index == 0 else None)
+        if title and _match_key(title) == query_key:
+            return block
+
+    first = manga_blocks[0]
+    if any(alias and _match_key(alias) == query_key for alias in (
+        *title_aliases, first.original_title, first.english_title,
+    )):
+        return first
+
     scores = [
         (
             _score_manga_block(
@@ -512,9 +528,7 @@ def _score_manga_block(
     title_key = _match_key(title)
     score = 0
 
-    if title_key and title_key == query_key:
-        score += 10
-    elif title_key and (title_key in query_key or query_key in title_key):
+    if title_key and (title_key in query_key or query_key in title_key):
         score += 5
 
     if "外傳" in query and "外傳" in title:
@@ -575,15 +589,26 @@ def parse_wikitext(
 ) -> WikiWikitextMetadata:
     header = None
     manga_blocks: list[WikiMangaInfo] = []
+    title_aliases: list[str] = []
 
     for template in iter_templates(wikitext):
         name = template_name(template)
         if name == INFOBOX_HEADER:
             header = parse_header(parse_template_fields(template))
+        elif name == INFOBOX_NAME and not manga_blocks:
+            # The lead name box describes the main work on a shared article.
+            fields = parse_template_fields(template)
+            for field in TITLE_ALIAS_FIELDS:
+                for value in re.split(r"<br\s*/?>", fields.get(field, ""), flags=re.I):
+                    title = clean_wiki_text(value)
+                    if title:
+                        _append_unique(title_aliases, title)
         elif name == INFOBOX_MANGA:
             manga_blocks.append(parse_manga_block(parse_template_fields(template), header))
 
-    main_manga = select_manga_block(manga_blocks, query=query, page_title=page_title)
+    main_manga = select_manga_block(
+        manga_blocks, query=query, page_title=page_title, title_aliases=tuple(title_aliases),
+    )
     if main_manga is not None:
         edition_count = parse_edition_count(main_manga.raw_fields.get("冊數"), query)
         if edition_count is not None:
@@ -594,6 +619,7 @@ def parse_wikitext(
         manga_blocks=manga_blocks,
         main_manga=main_manga,
         categories=extract_categories(wikitext),
+        title_aliases=title_aliases,
     )
 
 

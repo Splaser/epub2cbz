@@ -139,7 +139,9 @@ def load_exact_wiki_series_for_dir(
         )
 
     try:
-        series = build_series_metadata_from_page_data(page_data, query=lookup_title)
+        series = build_series_metadata_from_page_data(
+            page_data, query=_wiki_query_for_page(page_data, lookup_title),
+        )
     except Exception as exc:
         print(
             "  - Wiki ComicInfo infobox parse failed; keeping page metadata: "
@@ -315,6 +317,7 @@ def _page_manga_match_strength(
     require_manga: bool = False,
 ) -> Optional[int]:
     """3: exact manga title, 2: related single manga, 1: related page, None: excluded."""
+    query = _wiki_query_for_page(page, query)
     try:
         parsed = parse_wikitext(page.wikitext, query=query, page_title=page.title)
     except Exception:
@@ -325,7 +328,9 @@ def _page_manga_match_strength(
         title = manga.title
         aliases = [title]
         if parsed.manga_blocks[0] is manga:
-            aliases.extend((title or page.title, manga.original_title, manga.english_title))
+            aliases.extend((
+                title or page.title, manga.original_title, manga.english_title, *parsed.title_aliases,
+            ))
         query_key = _match_key(query)
         if any(alias and _match_key(alias) == query_key for alias in aliases):
             return 3
@@ -336,6 +341,12 @@ def _page_manga_match_strength(
     if require_manga:
         return None
     return 1 if _titles_related(query, page.title) else 0
+
+
+def _wiki_query_for_page(page: WikiPageData, query: str) -> str:
+    if page.converted_title and _title_key(page.requested_title) == _title_key(query):
+        return page.converted_title
+    return query
 
 
 def _titles_related(query: str, title: Optional[str]) -> bool:

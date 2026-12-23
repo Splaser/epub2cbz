@@ -77,6 +77,7 @@ class WikiWikitextMetadata:
     manga_blocks: list[WikiMangaInfo] = field(default_factory=list)
     main_manga: Optional[WikiMangaInfo] = None
     categories: list[str] = field(default_factory=list)
+    title_aliases: list[str] = field(default_factory=list)
 
 
 @dataclass

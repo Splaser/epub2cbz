@@ -249,6 +249,54 @@ class MetadataCacheVersionTests(unittest.TestCase):
 
 
 class InteractiveWikiSelectionTests(unittest.TestCase):
+    def test_localized_manga_name_matches_main_work_on_shared_article(self):
+        title = "無限之住人"
+        wikitext = """
+{{Infobox animanga/Headerofja|title=無限之住人|japanese=無限の住人}}
+{{Infobox animanga/name|正式譯名={{flagicon|TWN}} [[無限之住人|無限住人]]<br />{{flagicon|HKG}} 無限之住人}}
+{{Infobox animanga/Manga|作者=沙村广明|冊數=全30卷}}
+{{Infobox animanga/Manga|標題=無限之住人 幕末之章|作者=瀧川廉治|冊數=4卷}}
+"""
+        for query, converted_title, count in (
+            ("無限住人", None, 30),
+            ("无限住人", "無限住人", 30),
+            ("無限之住人 幕末之章", None, 4),
+        ):
+            with self.subTest(query=query):
+                page = WikiPageData(
+                    requested_title=query,
+                    title=title,
+                    pageid=572171,
+                    wikitext=wikitext,
+                    converted_title=converted_title,
+                )
+                client = _FakeWikiClient(page)
+                result = load_exact_wiki_series_for_dir(
+                    Path(query),
+                    client=client,
+                    use_cache=False,
+                    candidate_selector=lambda *_: self.fail("Unexpected Wiki candidate prompt"),
+                )
+
+                self.assertIsNotNone(result)
+                self.assertEqual(result.page_title, title)
+                self.assertEqual(result.main_manga.volume_count, count)
+                self.assertEqual(client.page_data_calls, [query])
+
+        canonical = WikiPageData(title, title, 572171, wikitext)
+        unrelated = WikiPageData(
+            "無限扭蛋", "無限扭蛋", 1, "{{Infobox animanga/Manga|標題=無限扭蛋}}",
+        )
+        result = load_exact_wiki_series_for_dir(
+            Path("無限住人"),
+            client=_CandidateWikiClient([unrelated, canonical]),
+            use_cache=False,
+            candidate_selector=lambda *_: self.fail("Unexpected Wiki candidate prompt"),
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.main_manga.author, ["沙村广明"])
+
     def test_original_manga_name_matches_direct_article_with_spinoff(self):
         page = WikiPageData(
             requested_title="Example Days",
