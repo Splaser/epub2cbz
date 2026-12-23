@@ -116,6 +116,8 @@ class WikiTagFilteringTests(unittest.TestCase):
             "漫畫改編電視劇",
             "Crunchyroll動畫獎得主",
             "Anime based on Japanese manga",
+            "2008年日本OVA",
+            "科幻ONA",
             "電子遊戲題材漫畫",
             "Manga based on anime",
             "冒險漫畫",

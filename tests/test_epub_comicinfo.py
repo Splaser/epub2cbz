@@ -249,6 +249,39 @@ class MetadataCacheVersionTests(unittest.TestCase):
 
 
 class InteractiveWikiSelectionTests(unittest.TestCase):
+    def test_english_formal_name_field_matches_taiwanese_title(self):
+        query = "重金搖滾雙面人"
+        page = WikiPageData(
+            requested_title=query,
+            title="爆粗BAND友",
+            pageid=1,
+            wikitext="""
+{{Infobox animanga/Headerofja|title=爆粗BAND友|genre=[[青年漫畫]]、[[搞笑漫畫]]、[[重金屬音樂]]}}
+{{Infobox animanga/name|formal={{flagicon|TWN}} 重金搖滾-{}-雙面人<br/>{{flagicon|HKG}} 爆粗-{}-BAND友}}
+{{Infobox animanga/Manga|作者=若杉公德|冊數=全10卷}}
+""",
+            categories=["2008年日本OVA", "重金屬音樂題材作品", "音樂漫畫"],
+        )
+        result = load_exact_wiki_series_for_dir(
+            Path(query),
+            client=_FakeWikiClient(page),
+            use_cache=False,
+            candidate_selector=lambda *_: self.fail("Unexpected Wiki candidate prompt"),
+        )
+        self.assertIsNotNone(result)
+        comicinfo = ComicInfo.from_xml_bytes(build_comicinfo_xml_for_epub(
+            epub_path=f"{query}/卷01.epub",
+            output_cbz_name=f"{query} - 第001卷.cbz",
+            page_count=100,
+            wiki_series=result,
+        ))
+
+        self.assertEqual(comicinfo.series, query)
+        self.assertEqual(comicinfo.writer, ["若杉公德"])
+        self.assertEqual(comicinfo.count, 10)
+        self.assertEqual(comicinfo.genre, ["Comedy"])
+        self.assertEqual(comicinfo.tags, ["青年漫畫", "搞笑漫畫", "重金屬音樂", "重金屬音樂題材作品", "音樂漫畫"])
+
     def test_localized_manga_name_matches_main_work_on_shared_article(self):
         title = "無限之住人"
         wikitext = """

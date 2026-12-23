@@ -26,7 +26,12 @@ INFOBOX_HEADER = "infobox animanga/headerofja"
 INFOBOX_NAME = "infobox animanga/name"
 INFOBOX_MANGA = "infobox animanga/manga"
 
-TITLE_ALIAS_FIELDS = ("作品原名", "官方譯名", "官方译名", "正式譯名", "正式译名", "常用譯名", "常用译名")
+TITLE_ALIAS_FIELDS = (
+    "作品原名", "original",
+    "官方譯名", "官方译名", "official",
+    "正式譯名", "正式译名", "formal",
+    "常用譯名", "常用译名", "common",
+)
 
 EDITION_QUERY_ALIASES = {
     "愛藏版": ("文庫版", "文库版"),
@@ -600,7 +605,7 @@ def parse_wikitext(
             fields = parse_template_fields(template)
             for field in TITLE_ALIAS_FIELDS:
                 for value in re.split(r"<br\s*/?>", fields.get(field, ""), flags=re.I):
-                    title = clean_wiki_text(value)
+                    title = clean_wiki_text(value.replace("-{}-", ""))
                     if title:
                         _append_unique(title_aliases, title)
         elif name == INFOBOX_MANGA:

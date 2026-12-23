@@ -29,6 +29,7 @@ _NON_CONTENT_CATEGORY_PATTERNS = (
 )
 _OTHER_MEDIA_CATEGORY = re.compile(
     r"動畫|动画|電影|电影|電視劇|电视剧|電視節目|电视节目|輕小說|轻小说|電子遊戲|电子游戏|"
+    r"(?<![a-z])(?:OVA|OAD|ONA)(?![a-z])|"
     r"\b(?:anime|animated|animation|television|films?|light novels?|video games?)\b",
     re.I,
 )
