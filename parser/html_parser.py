@@ -1,4 +1,5 @@
 # parser/html_parser.py
+import codecs
 import os
 import re
 from html.parser import HTMLParser
@@ -64,11 +65,18 @@ def is_image_file(path: str) -> bool:
     return path.lower().endswith(IMG_EXT)
 
 
+def read_epub_markup(html_path: str) -> str:
+    """EPUB 的 XHTML 和 SVG 可以是 UTF-16，按每个文档的 BOM 判断字节序。"""
+    data = Path(html_path).read_bytes()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig", errors="ignore")
+
+
 def extract_image_references(html_path: str, epub_root: str) -> list[tuple[str, bool]]:
     """Read local image references and orientation in document order."""
     parser = ComicParser()
-    with open(html_path, "r", encoding="utf-8", errors="ignore") as source:
-        parser.feed(source.read())
+    parser.feed(read_epub_markup(html_path))
     parser.close()
 
     base_dir = os.path.dirname(html_path)
@@ -105,10 +113,7 @@ def extract_images_from_html(html_path: str) -> list[str]:
     if not os.path.exists(html_path):
         return []
 
-    with open(html_path, "r", encoding="utf-8", errors="ignore") as f:
-        content = f.read()
-
-    soup = BeautifulSoup(content, "html.parser")
+    soup = BeautifulSoup(read_epub_markup(html_path), "html.parser")
     imgs = []
 
     for img in soup.find_all("img"):

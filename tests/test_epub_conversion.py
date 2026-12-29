@@ -1,3 +1,4 @@
+import codecs
 import io
 from hashlib import sha256
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from builder.cbz_builder import make_cbz
+from images.filter import should_skip_html_by_content, tail_ad_keyword
 from main import epub_to_cbz_fixed, main
 from metadata.comicinfo import ComicInfo
 from metadata.epub_comicinfo import SERIES_METADATA_CACHE_NAME, save_cached_wiki_series
@@ -89,6 +91,35 @@ class EpubConversionTests(unittest.TestCase):
             self.assertEqual(archive.getinfo("ComicInfo.xml").compress_type, zipfile.ZIP_DEFLATED)
             info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
             self.assertEqual(info.page_count, 3)
+
+    def test_utf16_spine_pages_keep_their_place_among_utf8_pages(self):
+        red, blue = self.png("red"), self.png("blue")
+        for bom, encoding in (
+            (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
+        ):
+            with self.subTest(encoding=encoding):
+                self.write_epub(
+                    ["first.xhtml", "second.xhtml"],
+                    {
+                        "first.xhtml": '<img src="red.png"/>',
+                        "second.xhtml": bom + '<img src="插图.png"/>'.encode(encoding),
+                        "red.png": red,
+                        "插图.png": blue,
+                    },
+                )
+                epub_to_cbz_fixed(self.epub)
+                with zipfile.ZipFile(self.cbz) as archive:
+                    info = ComicInfo.from_xml_bytes(archive.read("ComicInfo.xml"))
+                    self.assertEqual(info.page_count, 2)
+                    self.assertEqual(archive.read("0001.png"), red)
+                    self.assertEqual(archive.read("0002.png"), blue)
+
+    def test_utf16_pages_use_the_same_content_and_tail_filters(self):
+        page = self.series_dir / "page.xhtml"
+        page.write_bytes("<p>收藏本站</p>".encode("utf-16"))
+        self.assertTrue(should_skip_html_by_content(str(page)))
+        page.write_bytes("<p>在線閱讀</p>".encode("utf-16"))
+        self.assertEqual(tail_ad_keyword(str(page)), "在線閱讀")
 
     def test_container_takes_precedence_over_legacy_opf(self):
         self.write_epub(["page.png"], {"page.png": self.png("red")})

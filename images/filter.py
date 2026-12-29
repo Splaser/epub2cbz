@@ -6,7 +6,7 @@ import numpy as np
 import cv2
 from images.cv_cover_dedup import is_rgb_color_image, dedupe_cover_images_cv
 
-from parser.html_parser import extract_image_paths_from_html
+from parser.html_parser import extract_image_paths_from_html, read_epub_markup
 from utils.consts import (
     IMG_EXT,
     BAD_KEYWORDS_COMMON,
@@ -33,8 +33,7 @@ def should_skip_html_by_name(html_path: str) -> bool:
 def should_skip_html_by_content(html_path: str) -> bool:
     """根据 HTML 内容判断是否跳过（广告、免责声明等）"""
     try:
-        with open(html_path, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read()
+        content = read_epub_markup(html_path)
     except Exception:
         return False
 
@@ -47,8 +46,7 @@ def should_skip_html_by_content(html_path: str) -> bool:
 
 def tail_ad_keyword(html_path: str) -> str | None:
     try:
-        with open(html_path, "r", encoding="utf-8", errors="ignore") as source:
-            content = source.read().lower()
+        content = read_epub_markup(html_path).lower()
     except OSError:
         return None
     return next((keyword for keyword in TAIL_AD_KEYWORDS if keyword in content), None)
